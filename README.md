@@ -25,6 +25,10 @@ using the charger's native "BAPI" protocol.
   current.
 - **Session sensors** — live session energy, power, duration, grid/green
   energy, plus last-session energy.
+- **Power Boost / Eco-Smart meter sensors** — signed net grid power,
+  positive-only import/export power, persistent import/export energy for the
+  Energy dashboard, plus per-phase voltage/current/power diagnostics when the
+  charger has a compatible power meter.
 - **Charging binary sensor** — read-only state (see
   [OCPP](#ocpp-controlled-chargers)).
 - **Plugged In binary sensor** — works on all chargers (OCPP and non-OCPP),
@@ -81,9 +85,9 @@ when you open the app, or when the phone comes into range).
 
 ## Installation
 
-### Option A — HACS (search)
+### Option A — Marketplace / HACS (search)
 
-1. In Home Assistant, open **HACS → Integrations**.
+1. In Home Assistant, open the **Marketplace** (HACS) and go to **Integrations**.
 2. Search for **Wallbox BLE** and open it.
 3. Click **Download**.
 4. **Restart Home Assistant.**
@@ -92,14 +96,14 @@ when you open the app, or when the phone comes into range).
 > it as a custom repository — it will move into the default HACS list once
 > listed.
 
-### Option B — HACS (custom repository)
+### Option B — Marketplace / HACS (custom repository)
 
-1. In Home Assistant, open **HACS → Integrations**.
+1. In Home Assistant, open the **Marketplace** (HACS) and go to **Integrations**.
 2. Click the three-dot menu (top right) → **Custom repositories**.
 3. Add the repository URL:
    `https://github.com/LilSlippinJimmy/hass-wallbox-ble`
    and set the category to **Integration**.
-4. Find **Wallbox BLE (Local)** in HACS and click **Download**.
+4. Find **Wallbox BLE (Local)** in the Marketplace and click **Download**.
 5. **Restart Home Assistant.**
 
 ### Option C — Manual
@@ -158,6 +162,13 @@ The **Refresh** column shows how each entity's value is kept up to date:
 | Charge Power | sensor | poll | Instantaneous charging power (kW), from `r_dat`. |
 | Charging Current | sensor | poll | Charging current setpoint (A). |
 | Max Available Current | sensor | poll | Maximum available current the charger will allow (A). |
+| Grid Power | sensor | poll | Signed net grid power (W) from the Power Boost/Eco-Smart meter: positive means importing, negative means exporting. |
+| Grid Import Power | sensor | poll | Positive-only grid import power (W), derived from signed net power. |
+| Grid Export Power | sensor | poll | Positive-only grid export power (W), derived from signed net power. |
+| Grid Import Energy | sensor | poll | Cumulative imported energy (kWh), integrated locally from signed net power and persistent across restarts. Suitable for the Energy dashboard. |
+| Grid Export Energy | sensor | poll | Cumulative exported energy (kWh), integrated locally from signed net power and persistent across restarts. Suitable for the Energy dashboard. |
+| Meter Lifetime Energy | sensor | poll | Raw meter lifetime-energy counter (kWh, diagnostic). Field evidence suggests forward/import energy, but this is not yet used as the primary import source. |
+| Grid Power/Current/Voltage L1–L3 | sensor | poll | Per-phase meter diagnostics (disabled by default). Current is diagnostic only and is not used for direction. |
 | Session Energy | sensor | poll | Energy delivered in the current charging session (kWh). |
 | Session Power | sensor | poll | Live charging power for the session (kW). |
 | Session Duration | sensor | poll | Elapsed charging time this session (s). |
@@ -183,6 +194,37 @@ The **Refresh** column shows how each entity's value is kept up to date:
 | Schedule 0–3 \<day\> | switch | poll / on action | One switch per day (Monday–Sunday) per slot — toggle which days the schedule runs. Grouped under the device's **Configuration** section. A schedule must keep at least one day on (you can't turn off the last one). Only available once the slot has a time set. |
 | Delete Schedule 0–3 | button | — | Delete that schedule slot (only available when the slot is in use). |
 | Reboot | button | — | Reboot the charger. |
+
+---
+
+## Power Boost / Eco-Smart meter and the Energy dashboard
+
+When the charger has a compatible Power Boost/Eco-Smart meter, the integration
+reads it locally through the charger's Bluetooth `r_dca` interface. Live
+validation on a single-phase Pulsar Plus established this sign convention:
+
+- **positive net power** = importing energy from the grid;
+- **negative net power** = exporting energy to the grid.
+
+The meter exposes instantaneous signed power but not a confirmed separate
+export-energy counter. The integration therefore derives both cumulative
+import energy and cumulative export energy locally using sign-aware
+trapezoidal integration. The counters are persisted across restarts. Energy is
+deliberately **not** back-filled across long Bluetooth/Home Assistant outages;
+after such a gap the counters resume from the next real sample rather than
+inventing consumption or export.
+
+For Home Assistant's Energy dashboard, select:
+
+- **Energy consumed from the grid:** the Wallbox BLE *Grid Import Energy* sensor;
+- **Energy returned to the grid:** the Wallbox BLE *Grid Export Energy* sensor;
+- optionally use *Grid Import Power* and *Grid Export Power* as the two power
+  sensors.
+
+Exact entity IDs depend on how the device/entities are named in your Home
+Assistant installation. The raw *Meter Lifetime Energy* counter is exposed as
+a diagnostic while its exact meter-dependent semantics are validated; it is
+not required for the Energy dashboard.
 
 ---
 

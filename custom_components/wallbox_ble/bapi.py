@@ -46,6 +46,10 @@ MET_GET_AUTOLOCK = "g_alo"       # auto-lock config (int on this firmware)
 MET_GET_TIMEZONE = "g_tzn"       # {timezone: "<tz string>"}
 MET_GET_HALO = "g_halocfg"       # LED halo standby: {mode, time_s, bright}
                                  # mode 0=off/1=on, bright 0-100, time_s seconds
+MET_GET_POWER_METER = "r_dca"     # Power Boost/Eco-Smart meter:
+                                 # c1-3 current (deci-amps), p1-3 signed power
+                                 # (W, positive import / negative export),
+                                 # v1-3 voltage (V), e lifetime energy (Wh).
 
 # Write methods for optional config.
 MET_SET_HALO = "s_halocfg"       # set LED halo: {mode, time_s, bright}

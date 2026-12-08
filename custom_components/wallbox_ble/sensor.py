@@ -11,6 +11,7 @@ from homeassistant.const import (
     PERCENTAGE,
     EntityCategory,
     UnitOfElectricCurrent,
+    UnitOfElectricPotential,
     UnitOfEnergy,
     UnitOfPower,
     UnitOfTime,
@@ -33,6 +34,13 @@ async def async_setup_entry(
     entities = [
         WallboxStatusSensor(coordinator),
         WallboxChargePowerSensor(coordinator),
+        # Power Boost / Eco-Smart meter.
+        WallboxGridPowerSensor(coordinator),
+        WallboxGridImportPowerSensor(coordinator),
+        WallboxGridExportPowerSensor(coordinator),
+        WallboxGridImportEnergySensor(coordinator),
+        WallboxGridExportEnergySensor(coordinator),
+        WallboxMeterLifetimeEnergySensor(coordinator),
         WallboxCurrentSensor(coordinator),
         WallboxMaxCurrentSensor(coordinator),
         WallboxScheduleCountSensor(coordinator),
@@ -53,6 +61,12 @@ async def async_setup_entry(
         WallboxSerialSensor(coordinator),
         WallboxTimezoneSensor(coordinator),
     ]
+    # Per-phase meter diagnostics (disabled by default; useful for validating
+    # single/three-phase installations and meter scaling).
+    for phase in (1, 2, 3):
+        for measurement in ("power", "current", "voltage"):
+            entities.append(WallboxMeterPhaseSensor(coordinator, phase, measurement))
+
     # One sensor per schedule slot (the charger supports up to 4).
     entities.extend(WallboxScheduleSlotSensor(coordinator, sid) for sid in range(4))
     async_add_entities(entities)
@@ -223,6 +237,220 @@ class WallboxLockStatusSensor(WallboxBleEntity, SensorEntity):
             return "locked" if int(lock) == 1 else "unlocked"
         except (ValueError, TypeError):
             return None
+
+
+# ----- Power Boost / Eco-Smart meter (r_dca) --------------------------------
+
+
+def _meter_data(coordinator: WallboxBleCoordinator) -> dict | None:
+    """Return normalized meter data, or None when no meter sample is known."""
+    meter = (coordinator.data or {}).get("meter")
+    return meter if isinstance(meter, dict) else None
+
+
+def _meter_not_absent(coordinator: WallboxBleCoordinator) -> bool:
+    """Return False only when the charger explicitly reported no meter."""
+    return (coordinator.data or {}).get("meter_present") is not False
+
+
+class WallboxMeterEntity(WallboxBleEntity, SensorEntity):
+    """Base for entities that require a live power-meter sample."""
+
+    @property
+    def available(self) -> bool:
+        return super().available and _meter_data(self.coordinator) is not None
+
+
+class WallboxGridPowerSensor(WallboxMeterEntity):
+    """Signed net grid power: positive import, negative export."""
+
+    _attr_name = "Grid Power"
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: WallboxBleCoordinator) -> None:
+        super().__init__(coordinator, "grid_power")
+
+    @property
+    def native_value(self):
+        meter = _meter_data(self.coordinator) or {}
+        return meter.get("net_power_w")
+
+    @property
+    def extra_state_attributes(self):
+        meter = _meter_data(self.coordinator) or {}
+        return {
+            "active_phases": meter.get("active_phases"),
+            "sign_convention": "positive=import, negative=export",
+        }
+
+
+class WallboxGridImportPowerSensor(WallboxMeterEntity):
+    """Positive-only grid import power derived from signed net power."""
+
+    _attr_name = "Grid Import Power"
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: WallboxBleCoordinator) -> None:
+        super().__init__(coordinator, "grid_import_power")
+
+    @property
+    def native_value(self):
+        meter = _meter_data(self.coordinator) or {}
+        return meter.get("import_power_w")
+
+
+class WallboxGridExportPowerSensor(WallboxMeterEntity):
+    """Positive-only grid export power derived from signed net power."""
+
+    _attr_name = "Grid Export Power"
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: WallboxBleCoordinator) -> None:
+        super().__init__(coordinator, "grid_export_power")
+
+    @property
+    def native_value(self):
+        meter = _meter_data(self.coordinator) or {}
+        return meter.get("export_power_w")
+
+
+class WallboxGridImportEnergySensor(WallboxBleEntity, SensorEntity):
+    """Cumulative grid-import energy integrated from signed net power."""
+
+    _attr_name = "Grid Import Energy"
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+
+    def __init__(self, coordinator: WallboxBleCoordinator) -> None:
+        super().__init__(coordinator, "grid_import_energy")
+
+    @property
+    def available(self) -> bool:
+        return super().available and _meter_not_absent(self.coordinator)
+
+    @property
+    def native_value(self):
+        energy = (self.coordinator.data or {}).get("meter_energy") or {}
+        value = energy.get("import_kwh")
+        return round(value, 6) if value is not None else None
+
+    @property
+    def extra_state_attributes(self):
+        energy = (self.coordinator.data or {}).get("meter_energy") or {}
+        return {
+            "source": "integrated from Wallbox power-meter signed net power",
+            "intervals_integrated": energy.get("intervals_integrated"),
+            "intervals_discarded": energy.get("intervals_discarded"),
+        }
+
+
+class WallboxGridExportEnergySensor(WallboxBleEntity, SensorEntity):
+    """Cumulative grid-export energy integrated from signed net power."""
+
+    _attr_name = "Grid Export Energy"
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+
+    def __init__(self, coordinator: WallboxBleCoordinator) -> None:
+        super().__init__(coordinator, "grid_export_energy")
+
+    @property
+    def available(self) -> bool:
+        return super().available and _meter_not_absent(self.coordinator)
+
+    @property
+    def native_value(self):
+        energy = (self.coordinator.data or {}).get("meter_energy") or {}
+        value = energy.get("export_kwh")
+        return round(value, 6) if value is not None else None
+
+    @property
+    def extra_state_attributes(self):
+        energy = (self.coordinator.data or {}).get("meter_energy") or {}
+        return {
+            "source": "integrated from Wallbox power-meter signed net power",
+            "intervals_integrated": energy.get("intervals_integrated"),
+            "intervals_discarded": energy.get("intervals_discarded"),
+        }
+
+
+class WallboxMeterLifetimeEnergySensor(WallboxMeterEntity):
+    """Raw lifetime energy counter reported by the power meter.
+
+    Field evidence suggests this is forward/import energy in Wh, but that is
+    not yet portable enough across meter variants to use it as the primary
+    Energy-dashboard import sensor.
+    """
+
+    _attr_name = "Meter Lifetime Energy"
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: WallboxBleCoordinator) -> None:
+        super().__init__(coordinator, "meter_lifetime_energy")
+
+    @property
+    def native_value(self):
+        meter = _meter_data(self.coordinator) or {}
+        value_wh = meter.get("lifetime_energy_wh")
+        return round(value_wh / 1000.0, 3) if value_wh is not None else None
+
+    @property
+    def extra_state_attributes(self):
+        meter = _meter_data(self.coordinator) or {}
+        return {
+            "raw_value_wh": meter.get("lifetime_energy_wh"),
+            "semantics": "probably forward/import energy; validation ongoing",
+        }
+
+
+_METER_PHASE_FIELDS = {
+    "power": (
+        "Power", "power_w", UnitOfPower.WATT, SensorDeviceClass.POWER
+    ),
+    "current": (
+        "Current", "current_a", UnitOfElectricCurrent.AMPERE,
+        SensorDeviceClass.CURRENT,
+    ),
+    "voltage": (
+        "Voltage", "voltage_v", UnitOfElectricPotential.VOLT,
+        SensorDeviceClass.VOLTAGE,
+    ),
+}
+
+
+class WallboxMeterPhaseSensor(WallboxMeterEntity):
+    """One per-phase meter diagnostic sensor."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(
+        self, coordinator: WallboxBleCoordinator, phase: int, measurement: str
+    ) -> None:
+        label, field, unit, device_class = _METER_PHASE_FIELDS[measurement]
+        super().__init__(coordinator, f"meter_{measurement}_l{phase}")
+        self._phase_key = f"l{phase}"
+        self._field = field
+        self._attr_name = f"Grid {label} L{phase}"
+        self._attr_native_unit_of_measurement = unit
+        self._attr_device_class = device_class
+
+    @property
+    def native_value(self):
+        meter = _meter_data(self.coordinator) or {}
+        return (meter.get(self._field) or {}).get(self._phase_key)
 
 
 # ----- Live session (r_lse) -------------------------------------------------

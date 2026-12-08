@@ -4,6 +4,17 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0]
+### Added
+- Power Boost / Eco-Smart power-meter support through the charger's Bluetooth
+  `r_dca` readout. Adds signed net grid power, positive-only import/export
+  power, cumulative import/export energy suitable for the Home Assistant
+  Energy dashboard, a meter lifetime-energy diagnostic, and disabled-by-default
+  per-phase power/current/voltage diagnostics.
+- Grid import/export energy is integrated locally from signed net power and
+  persisted across restarts. Measurement gaps are not back-filled, avoiding
+  large invented corrections after Bluetooth or Home Assistant outages.
+
 ## [0.4.5]
 ### Fixed
 - Entities no longer flap to unavailable (and back) during brief Bluetooth
