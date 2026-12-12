@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.2]
+### Fixed
+- The Plugged In binary sensor now treats queued/connected states as connected:
+  Queued by Power Boost (10), Discharging (11), connected MID states (12/13),
+  and Queued by Eco-Smart (18). Previously a car waiting for Eco-Smart solar
+  energy could incorrectly appear unplugged.
+
 ## [0.5.1]
 ### Fixed
 - BAPI responses corrupted by duplicated/overlapping BLE notification chunks

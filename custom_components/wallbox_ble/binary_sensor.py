@@ -34,14 +34,15 @@ STATUS_CHARGING = 1
 # These are the charger's coarse status enum values, observed on this charger:
 #   1 = Charging, 2 = Connected waiting for car, 3 = Connected waiting for
 #   schedule, 4 = Paused, 5 = Schedule ended, 8 = Connected waiting for current
-#   assignation, 15 = OCPP charge finishing (connected; seen on an
-#   Octopus/OCPP-controlled charger when the car is plugged in and the session
-#   has wound down — this charger sits at 15 rather than 19), 19 =
+#   assignation, 10 = Queued by Power Boost, 11 = Discharging, 12/13 = connected
+#   MID states, 15 = OCPP charge finishing, 18 = Queued by Eco-Smart, 19 =
 #   Waiting-to-unlock (connected while OCPP-locked), 20 = Establishing-
 #   connection, 21 = Connected low battery.
 #   0 (Ready, no car) and 6 (Locked, no car) are deliberately NOT in the set.
 # See docs/ble-protocol.md for the full status-code table and its provenance.
-STATUS_CODES_CAR_CONNECTED = frozenset({1, 2, 3, 4, 5, 8, 15, 19, 20, 21})
+STATUS_CODES_CAR_CONNECTED = frozenset(
+    {1, 2, 3, 4, 5, 8, 10, 11, 12, 13, 15, 18, 19, 20, 21}
+)
 
 
 async def async_setup_entry(
