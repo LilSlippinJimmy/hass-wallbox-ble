@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.1]
+### Fixed
+- BAPI responses corrupted by duplicated/overlapping BLE notification chunks
+  can now be recovered when they contain a complete embedded response. This
+  avoids reconnect loops when a short response such as the serial-number read
+  is reassembled with duplicated fragments after a restart.
+
 ## [0.5.0]
 ### Added
 - Power Boost / Eco-Smart power-meter support through the charger's Bluetooth

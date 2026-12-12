@@ -201,5 +201,20 @@ class ResponseParser:
         try:
             return json.loads(raw)
         except (ValueError, TypeError) as err:
+            decoder = json.JSONDecoder()
+            for start, char in enumerate(raw):
+                if char != "{":
+                    continue
+                try:
+                    parsed, _end = decoder.raw_decode(raw[start:])
+                except ValueError:
+                    continue
+                if isinstance(parsed, dict) and "id" in parsed:
+                    _LOGGER.debug(
+                        "Recovered embedded BAPI response at offset %d from %r",
+                        start,
+                        raw,
+                    )
+                    return parsed
             _LOGGER.debug("Failed to parse BAPI response %r: %s", raw, err)
             return None
