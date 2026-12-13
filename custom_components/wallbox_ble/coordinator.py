@@ -4,16 +4,19 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from datetime import datetime, timedelta
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from . import bapi
 from .client import WallboxBleClient
 from .const import DOMAIN
+from .meter import DirectionalEnergyAccumulator, parse_meter_response
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -111,6 +114,14 @@ SCHEDULE_WRITE_PACING = 0.4
 # history segment of the (unchanged) value for every entity at once. A genuine
 # sustained outage still goes unavailable once polls fail for longer than this.
 TOLERATE_OFFLINE_WINDOW = timedelta(minutes=2)
+
+# How often to retry r_dca after the charger reports that no power meter is
+# installed. A user can install/enable the meter later, so absence is retried
+# occasionally without adding a meter round-trip to every poll forever.
+METER_ABSENT_RETRY_S = 300.0
+# Meter energy counters are small, but flash storage should still not be
+# rewritten every poll. Persist dirty counters at most about every five minutes.
+METER_ENERGY_SAVE_INTERVAL_S = 300.0
 
 
 def merge_schedule_pending(existing: dict | None, update: dict) -> dict:
@@ -251,6 +262,26 @@ class WallboxBleCoordinator(DataUpdateCoordinator):
         # to DIFFERENT slots flush independently. Keyed by int sid.
         self._pending_schedules: dict[int, dict] = {}
         self._schedule_flush_handles: dict[int, object] = {}
+        # Power meter state. `meter_present` starts unknown: None means we have
+        # not probed r_dca yet, False means the charger explicitly reported the
+        # meter absent, and True means at least one valid meter sample arrived.
+        self._meter_present: bool | None = None
+        self._meter_next_probe_at = 0.0
+        # The gap limit must scale with the configured scan interval: at the
+        # maximum 120 s poll interval a fixed 60 s limit would discard every
+        # normal sample. Allow one missed poll plus a small timing margin.
+        meter_max_gap_s = max(60.0, scan_interval * 2 + 10)
+        self._meter_energy = DirectionalEnergyAccumulator(
+            max_gap_s=meter_max_gap_s
+        )
+        storage_key_address = "".join(
+            char.lower() if char.isalnum() else "_" for char in address
+        )
+        self._meter_energy_store = Store(
+            hass, 1, f"{DOMAIN}_{storage_key_address}_meter_energy"
+        )
+        self._meter_energy_loaded = False
+        self._meter_energy_last_save = 0.0
 
     @property
     def address(self) -> str:
@@ -311,6 +342,109 @@ class WallboxBleCoordinator(DataUpdateCoordinator):
                 self._halo_fetched = True
                 _LOGGER.debug("Fetched Wallbox halo config")
 
+    async def _async_load_meter_energy(self) -> None:
+        """Load persistent meter-energy counters once."""
+        if self._meter_energy_loaded:
+            return
+        self._meter_energy_loaded = True
+        try:
+            stored = await self._meter_energy_store.async_load()
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Unable to load Wallbox meter energy state: %s", err)
+            return
+        if stored is None:
+            return
+        if not isinstance(stored, dict) or not self._meter_energy.restore(
+            stored.get("import_wh"), stored.get("export_wh")
+        ):
+            _LOGGER.warning(
+                "Ignoring invalid Wallbox meter energy state: %r", stored
+            )
+            return
+        _LOGGER.debug(
+            "Restored Wallbox meter energy counters: import=%.3f Wh export=%.3f Wh",
+            self._meter_energy.import_wh, self._meter_energy.export_wh,
+        )
+
+    async def _async_save_meter_energy(self, force: bool = False) -> None:
+        """Persist meter-energy counters, throttled during normal polling."""
+        if not self._meter_energy_loaded or not self._meter_energy.dirty:
+            return
+        now = time.monotonic()
+        if (
+            not force
+            and now - self._meter_energy_last_save < METER_ENERGY_SAVE_INTERVAL_S
+        ):
+            return
+        payload = self._meter_energy.as_dict()
+        payload["updated"] = dt_util.utcnow().isoformat()
+        try:
+            await self._meter_energy_store.async_save(payload)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Unable to save Wallbox meter energy state: %s", err)
+            return
+        self._meter_energy.mark_clean()
+        self._meter_energy_last_save = now
+
+    def _meter_energy_data(self) -> dict:
+        """Return cumulative meter-energy data for coordinator consumers."""
+        if not self._meter_energy_loaded:
+            return {}
+        return {
+            "import_wh": self._meter_energy.import_wh,
+            "export_wh": self._meter_energy.export_wh,
+            "import_kwh": self._meter_energy.import_wh / 1000.0,
+            "export_kwh": self._meter_energy.export_wh / 1000.0,
+            "intervals_integrated": self._meter_energy.intervals_integrated,
+            "intervals_discarded": self._meter_energy.intervals_discarded,
+        }
+
+    def _should_poll_meter(self, now: float) -> bool:
+        """Whether r_dca should be queried in this poll cycle."""
+        if self._meter_present is not False:
+            return True
+        return now >= self._meter_next_probe_at
+
+    async def _poll_meter(self, prev: dict) -> dict | None:
+        """Poll and normalize r_dca, and feed valid power into energy counters.
+
+        A transient missing response keeps the previous sample, matching the
+        other optional reads. An explicit BAPI "meter absent" response clears it
+        and suppresses frequent retries.
+        """
+        now = time.monotonic()
+        if not self._should_poll_meter(now):
+            return prev.get("meter")
+
+        response = await self._client.request(bapi.MET_GET_POWER_METER)
+        result = parse_meter_response(response)
+
+        if result.ok and result.sample is not None:
+            if self._meter_present is not True:
+                _LOGGER.info("Wallbox power meter detected over BLE")
+            self._meter_present = True
+            self._meter_next_probe_at = 0.0
+
+            await self._async_load_meter_energy()
+            if result.sample.net_power_w is not None:
+                self._meter_energy.process(result.sample.net_power_w, now)
+                await self._async_save_meter_energy()
+            return result.sample.as_dict()
+
+        if result.absent:
+            if self._meter_present is not False:
+                _LOGGER.info("Wallbox power meter is not present or not enabled")
+            self._meter_present = False
+            self._meter_next_probe_at = now + METER_ABSENT_RETRY_S
+            return None
+
+        if response is not None:
+            _LOGGER.debug(
+                "Invalid Wallbox power-meter response: %s",
+                result.error_message or response,
+            )
+        return prev.get("meter")
+
     async def _poll_once(self) -> dict | None:
         """One poll attempt. Returns the data dict, or None if the link isn't
         ready / the charger didn't answer. Serialisation lives in the client."""
@@ -324,6 +458,10 @@ class WallboxBleCoordinator(DataUpdateCoordinator):
             await self._fetch_static()
 
         prev = self.data or {}
+
+        # Load persisted cumulative meter counters on the first real poll, even
+        # if the meter itself is temporarily absent/unavailable.
+        await self._async_load_meter_energy()
 
         # r_dat is the ONE essential read — status, power, current, ocpp. If it
         # succeeds the cycle is a success, even if the optional reads below
@@ -348,6 +486,10 @@ class WallboxBleCoordinator(DataUpdateCoordinator):
         realtime = await self._client.request(bapi.MET_GET_REALTIME)    # r_sta
         realtime = realtime if realtime is not None else prev.get("realtime")
 
+        # Power Boost/Eco-Smart meter. Poll before the session reads so the
+        # energy integration timestamp is as close as possible to the sample.
+        meter = await self._poll_meter(prev)
+
         session = await self._client.request(bapi.MET_GET_LIVE_SESSION)  # r_lse
         session_data = dict(session) if isinstance(session, dict) else dict(
             prev.get("session") or {}
@@ -371,6 +513,9 @@ class WallboxBleCoordinator(DataUpdateCoordinator):
             "session": session_data,
             "lock": lock,
             "serial": serial,
+            "meter": meter,
+            "meter_present": self._meter_present,
+            "meter_energy": self._meter_energy_data() or prev.get("meter_energy", {}),
             # Cached static values, merged in every cycle so entities always
             # have them even though they're only read once.
             "fw_version": self._static.get("fw_version"),
@@ -977,6 +1122,9 @@ class WallboxBleCoordinator(DataUpdateCoordinator):
         return {"ok": ok, "schedules": after}
 
     async def async_shutdown(self) -> None:
+        # Flush integrated meter energy before tearing anything down. This is
+        # best-effort: shutdown must not fail because of a storage problem.
+        await self._async_save_meter_energy(force=True)
         # Cancel any armed schedule-flush timers so they don't fire after the
         # link is gone.
         for handle in list(self._schedule_flush_handles.values()):

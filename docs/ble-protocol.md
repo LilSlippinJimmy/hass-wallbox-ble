@@ -124,11 +124,11 @@ integration carries only the values and labels it needs.
 | 20 | Establishing connection |
 | 21 | Connected: low battery |
 
-"Car connected" is derived from this enum as the set {1, 2, 3, 4, 5, 8, 15, 19,
-20, 21}; codes 0 (Ready) and 6 (Locked) mean no car. On an OCPP-locked charger a
-connected car surfaces on the realtime status (code 19, waiting-to-unlock) while
-the basic `r_dat.st` stays at 6 (Locked), which is why plug detection prefers
-`r_sta.charger_status`.
+"Car connected" is derived from this enum as the set {1, 2, 3, 4, 5, 8, 10,
+11, 12, 13, 15, 18, 19, 20, 21}; codes 0 (Ready) and 6 (Locked) mean no car.
+On an OCPP-locked charger a connected car surfaces on the realtime status
+(code 19, waiting-to-unlock) while the basic `r_dat.st` stays at 6 (Locked),
+which is why plug detection prefers `r_sta.charger_status`.
 
 ### OCPP backend connection status (`r_dat.ocpp` / `r_sta.ocpp_status`)
 
